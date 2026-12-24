@@ -37,6 +37,7 @@ class Wave:
     heat_dfb: np.ndarray
     heat_soa: np.ndarray
     s: np.ndarray  # (cells, batch) complex propagation term
+    s_back: np.ndarray  # (batch,) complex propagation term in the back passive waveguide
     density: np.ndarray  # (cells, batch)
     power: np.ndarray  # (cells, batch) |R|^2 + |S|^2 at the cell midpoint
 
@@ -110,10 +111,17 @@ def propagate(dev: Device, i_dfb, i_soa, x) -> Wave:
     m = dev.mat
     ln_p, detuning, t_dfb, t_soa = np.atleast_2d(np.asarray(x, float).T).T
     lam = C0 / (dev.nu_ref + detuning)
+    bw = dev.back_wg
+    delta_back = 2 * np.pi * bw.n_group * detuning / C0
+    s_back = -0.5 * bw.loss - 1j * delta_back
     s_wave = np.exp(ln_p / 2).astype(complex)
-    r = np.sqrt(dev.r_back) * s_wave
     s0 = s_wave
     p_back = (1 - dev.r_back) * np.abs(s0) ** 2
+    r = np.sqrt(dev.r_back) * np.exp(1j * dev.phi_back) * s_wave
+    if bw.length > 0:
+        r = r * np.exp(s_back * bw.length)
+        s_wave = s_wave * np.exp(-s_back * bw.length)
+    back_flux = np.abs(s_wave) ** 2 - np.abs(r) ** 2
     dn_dt = m.dlambda_dt * m.n_group / dev.lambda_bragg
     k_ref = 2 * np.pi / dev.lambda_bragg
     n = np.full_like(ln_p, 2e24)
@@ -161,9 +169,10 @@ def propagate(dev: Device, i_dfb, i_soa, x) -> Wave:
         residual=(s_junction - r_eff * r_junction) / s0,
         p_back=p_back,
         p_front=p_front,
-        heat_dfb=i_dfb * (dev.dfb.v0 + i_dfb * dev.dfb.r_series) - junction - p_back,
+        heat_dfb=i_dfb * (dev.dfb.v0 + i_dfb * dev.dfb.r_series) - junction - back_flux,
         heat_soa=i_soa * (dev.soa.v0 + i_soa * dev.soa.r_series) - exit_flux + junction,
         s=s_arr,
+        s_back=s_back,
         density=np.array(n_all),
         power=np.array(p_all),
     )
@@ -234,14 +243,18 @@ def newton(dev: Device, i_dfb, i_soa, x0):
     return solved[0] if solved else None
 
 
-def frozen_residual(dev: Device, s_cells, offset):
+def frozen_residual(dev: Device, s_cells, offset, s_back=0.0j):
     """Boundary residual with a frozen gain/index profile.
 
     ``offset`` is added to s everywhere: its real part is half the extra modal
     gain and minus its imaginary part is the extra detuning.
     """
     s_wave = np.ones_like(offset)
-    r = np.sqrt(dev.r_back) * s_wave
+    r = np.sqrt(dev.r_back) * np.exp(1j * dev.phi_back) * s_wave
+    if dev.back_wg.length > 0:
+        bw_phase = (s_back + offset) * dev.back_wg.length
+        r = r * np.exp(bw_phase)
+        s_wave = s_wave * np.exp(-bw_phase)
     h = dev.dfb.length / dev.dfb.cells
     for j in range(dev.dfb.cells):
         if j == shift_cell(dev):
@@ -253,7 +266,7 @@ def frozen_residual(dev: Device, s_cells, offset):
     return s_wave - np.sqrt(dev.r_out) * np.exp(1j * dev.phi_out + 2 * one_way) * r
 
 
-def cavity_modes(dev: Device, s_cells):
+def cavity_modes(dev: Device, s_cells, s_back=0.0j):
     """Modes of a frozen profile as complex offsets, sorted by required extra gain.
 
     A negative real part means the mode has more gain than it needs to lase.
@@ -262,14 +275,14 @@ def cavity_modes(dev: Device, s_cells):
     center = 1j * np.mean(s_cells[: dev.dfb.cells].imag)
     span = dev.kappa + 10.0 / ld
     # At least six seeds per longitudinal mode of the full cavity
-    spacing = np.pi / (ld + dev.soa.length)
+    spacing = np.pi / (dev.back_wg.length + ld + dev.soa.length)
     im = np.linspace(-span, span, max(121, int(np.ceil(12 * span / spacing)) + 1))
     re = np.linspace(-4.0 / ld, 8.0 / ld, 25)
     z = (re[None, :] + 1j * im[:, None]).ravel() - center
     eps = 1e-3 / ld
     for _ in range(40):
-        f = frozen_residual(dev, s_cells, z)
-        df = (frozen_residual(dev, s_cells, z + eps) - f) / eps
+        f = frozen_residual(dev, s_cells, z, s_back)
+        df = (frozen_residual(dev, s_cells, z + eps, s_back) - f) / eps
         with np.errstate(all="ignore"):
             step = f / df
         step = np.where(np.isfinite(step), step, 0)
@@ -288,7 +301,7 @@ def cavity_modes(dev: Device, s_cells):
 def finish(dev: Device, i_dfb, i_soa, x) -> State:
     """Build a State and compute the gain margin of the strongest other mode."""
     w = propagate(dev, i_dfb, i_soa, x[:, None])
-    modes = cavity_modes(dev, w.s[:, 0])
+    modes = cavity_modes(dev, w.s[:, 0], w.s_back[0])
     others = modes[np.abs(modes) > 1e-2 / dev.dfb.length]
     margin = 2 * others[0].real if len(others) else np.inf
     return State(
@@ -305,7 +318,7 @@ def all_solutions(dev: Device, i_dfb, i_soa):
     bragg = -dev.nu_ref * m.dlambda_dt * (t_dfb - dev.t_ref) / dev.lambda_bragg
     span = (dev.kappa + 15.0 / dev.dfb.length) * C0 / (2 * np.pi * m.n_group)
     # Resolve the longitudinal modes of the full cavity, which get closer as it grows
-    spacing = C0 / (2 * m.n_group * (dev.dfb.length + dev.soa.length))
+    spacing = C0 / (2 * m.n_group * (dev.back_wg.length + dev.dfb.length + dev.soa.length))
     nu = bragg + np.linspace(-span, span, max(241, int(np.ceil(24 * span / spacing)) + 1))
     lnp = np.linspace(np.log(1e-9), np.log(0.2), 120)
     grid = np.array(np.meshgrid(lnp, nu, indexing="ij")).reshape(2, -1)
@@ -367,7 +380,8 @@ def solve(dev: Device, i_dfb, i_soa, previous: State | None = None) -> State:
     dark[1] = -dev.nu_ref * dev.mat.dlambda_dt * (t_dfb - dev.t_ref) / dev.lambda_bragg
     # The seed wave itself must not saturate the SOA, so remove its power.
     dark[0] = np.log(1e-30)
-    modes = cavity_modes(dev, propagate(dev, i_dfb, i_soa, dark[:, None]).s[:, 0])
+    w_dark = propagate(dev, i_dfb, i_soa, dark[:, None])
+    modes = cavity_modes(dev, w_dark.s[:, 0], w_dark.s_back[0])
     if len(modes) == 0 or modes[0].real > 0:
         margin = 2 * modes[0].real if len(modes) else np.inf
         return State(i_dfb, i_soa, False, 0.0, 0.0, np.nan, t_dfb, t_soa, float(margin), dark)

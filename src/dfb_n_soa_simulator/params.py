@@ -47,15 +47,26 @@ class Section:
 
 
 @dataclass
+class PassiveSection:
+    """Passive waveguide section (no carrier injection, no grating)."""
+
+    length: float = 100e-6  # [m]
+    loss: float = 500.0  # propagation loss [1/m] (5 cm^-1)
+    n_group: float = 3.6
+
+
+@dataclass
 class Device:
     mat: Material = field(default_factory=Material)
+    back_wg: PassiveSection = field(default_factory=PassiveSection)
     dfb: Section = field(default_factory=lambda: Section(length=400e-6, r_th=60.0))
     soa: Section = field(default_factory=lambda: Section(length=500e-6, cells=50))
     lambda_bragg: float = 1310e-9  # at t_ref and reference gain [m]
     kappa_l: float = 1.5
     phase_shift: float = np.pi / 2  # per-pass optical phase; pi/2 is lambda/4
     shift_position: float = 0.5  # fraction of the DFB length
-    r_back: float = 0.0  # DFB rear facet POWER reflectivity
+    r_back: float = 1e-4  # back AR facet POWER reflectivity
+    phi_back: float = 0.0  # back AR facet reflection phase [rad]
     r_out: float = 1e-3  # SOA output facet POWER reflectivity
     phi_out: float = 0.0  # SOA facet reflection phase [rad]
     t_ref: float = 298.15

@@ -10,7 +10,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from dfb_n_soa_simulator.params import C0, Device
+from dfb_n_soa_simulator.params import C0, Device, PassiveSection
 from dfb_n_soa_simulator.solver import sweep_dfb
 
 
@@ -21,10 +21,19 @@ def main():
     p.add_argument("--step-ma", type=float, default=2.0)
     p.add_argument("--r-out", type=float, default=1e-4, help="SOA facet power reflectivity")
     p.add_argument("--phase", type=float, default=0.0, help="SOA facet phase [rad]")
+    p.add_argument("--back-wg-um", type=float, default=100.0, help="back passive WG length [um]")
+    p.add_argument("--r-back", type=float, default=1e-4, help="back AR facet power reflectivity")
+    p.add_argument("--phi-back", type=float, default=0.0, help="back AR facet phase [rad]")
     p.add_argument("--out", type=Path, default=Path("results"))
     args = p.parse_args()
 
-    dev = Device(r_out=args.r_out, phi_out=args.phase)
+    dev = Device(
+        back_wg=PassiveSection(length=args.back_wg_um * 1e-6),
+        r_back=args.r_back,
+        phi_back=args.phi_back,
+        r_out=args.r_out,
+        phi_out=args.phase,
+    )
     currents = np.arange(0, args.dfb_max_ma + args.step_ma / 2, args.step_ma) * 1e-3
     states = sweep_dfb(dev, currents, args.soa_ma * 1e-3)
 

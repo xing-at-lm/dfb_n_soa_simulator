@@ -15,7 +15,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 from matplotlib.figure import Figure
 import numpy as np
 
-from .params import Device, Section
+from .params import Device, PassiveSection, Section
 from .solver import State, solve
 
 
@@ -59,10 +59,13 @@ class SimulatorGUI(tk.Tk):
             ctrl,
             "Cavity & Facets",
             [
+                ("back_wg_um", "Back WG length (µm)"),
+                ("back_wg_loss", "Back WG loss (1/cm)"),
+                ("r_back", "Back AR R_back"),
+                ("phi_back", "Back phase φ_back (rad)"),
                 ("dfb_len_um", "DFB length (µm)"),
                 ("soa_len_um", "SOA length (µm)"),
                 ("kappa_l", "κL"),
-                ("r_back", "DFB rear R_back"),
                 ("r_out", "SOA front R_out"),
                 ("phi_out", "SOA phase φ_out (rad)"),
             ],
@@ -136,10 +139,13 @@ class SimulatorGUI(tk.Tk):
             "dfb_start_ma": "0.0",
             "dfb_max_ma": "150.0",
             "step_ma": "5.0",
+            "back_wg_um": "100.0",
+            "back_wg_loss": "5.0",
+            "r_back": "1e-4",
+            "phi_back": "0.0",
             "dfb_len_um": "400.0",
             "soa_len_um": "500.0",
             "kappa_l": "1.5",
-            "r_back": "0.0",
             "r_out": "1e-4",
             "phi_out": "0.0",
             "t_sink_c": "25.0",
@@ -170,10 +176,15 @@ class SimulatorGUI(tk.Tk):
             raise ValueError("Facet reflectivities must be in [0, 1).")
 
         dev = Device(
+            back_wg=PassiveSection(
+                length=p["back_wg_um"] * 1e-6,
+                loss=p["back_wg_loss"] * 100.0,
+            ),
             dfb=Section(length=p["dfb_len_um"] * 1e-6, r_th=p["r_th_dfb"]),
             soa=Section(length=p["soa_len_um"] * 1e-6, r_th=p["r_th_soa"], cells=50),
             kappa_l=p["kappa_l"],
             r_back=p["r_back"],
+            phi_back=p["phi_back"],
             r_out=p["r_out"],
             phi_out=p["phi_out"],
             t_sink=p["t_sink_c"] + 273.15,

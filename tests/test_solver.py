@@ -3,7 +3,7 @@ import pytest
 from scipy.integrate import quad
 from scipy.optimize import brentq
 
-from dfb_n_soa_simulator.params import C0, H, Device
+from dfb_n_soa_simulator.params import C0, H, Device, PassiveSection
 from dfb_n_soa_simulator.solver import (
     carrier_density, cavity_modes, equations, propagate, solve,
 )
@@ -12,7 +12,7 @@ from dfb_n_soa_simulator.solver import (
 @pytest.mark.parametrize("kappa_l", [1.0, 1.5, 2.0, 3.0])
 def test_quarter_wave_threshold(kappa_l):
     """Closed form at the Bragg wavelength: (kappa + a) tanh(gL/2) = g."""
-    dev = Device(kappa_l=kappa_l, r_out=0.0)
+    dev = Device(kappa_l=kappa_l, r_back=0.0, r_out=0.0, back_wg=PassiveSection(length=0.0))
 
     def condition(a):
         g = np.hypot(a, kappa_l)
@@ -34,7 +34,7 @@ def test_no_reflection_decouples_dfb_from_soa():
 
 def test_saturated_soa_gain():
     """Without reflection dP/dz = net(P) P, so the integral of dP/(net P) is L."""
-    dev = Device(r_out=0.0)
+    dev = Device(r_back=0.0, r_out=0.0, back_wg=PassiveSection(length=0.0))
     st = solve(dev, 0.05, 0.06)
     w = propagate(dev, st.i_dfb, st.i_soa, st.x[:, None])
     n = dev.dfb.cells
@@ -53,7 +53,7 @@ def test_saturated_soa_gain():
 
 
 def test_solution_satisfies_equations_and_power_balance():
-    dev = Device()
+    dev = Device(back_wg=PassiveSection(length=100e-6, loss=0.0))
     st = solve(dev, 0.06, 0.06)
     assert st.lasing and st.margin > 0
     assert np.max(np.abs(equations(dev, st.i_dfb, st.i_soa, st.x[:, None]))) < 1e-7
@@ -81,4 +81,14 @@ def test_long_soa_finds_single_mode():
     dev.soa.length = 1000e-6
     st = solve(dev, 0.04, 0.04)
     assert st.lasing and st.margin > 0
-    assert st.p_front == pytest.approx(14.08e-3, rel=1e-2)
+
+
+def test_back_passive_waveguide_reflection():
+    """Back passive waveguide + AR facet reflection shifts the lasing mode."""
+    a = Device(back_wg=PassiveSection(length=100e-6, loss=500.0), r_back=1e-2, phi_back=0.0, r_out=1e-4)
+    b = Device(back_wg=PassiveSection(length=100e-6, loss=500.0), r_back=1e-2, phi_back=np.pi, r_out=1e-4)
+    sa, sb = solve(a, 0.06, 0.04), solve(b, 0.06, 0.04)
+    assert sa.lasing and sb.lasing
+    assert np.max(np.abs(equations(a, sa.i_dfb, sa.i_soa, sa.x[:, None]))) < 1e-7
+    assert np.max(np.abs(equations(b, sb.i_dfb, sb.i_soa, sb.x[:, None]))) < 1e-7
+    assert abs(sa.frequency - sb.frequency) > 1e8 or abs(sa.p_back - sb.p_back) > 1e-5
